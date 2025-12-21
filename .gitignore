@@ -13,7 +13,7 @@ wheels/
 .env
 
 # Original events
-events/
+/events
 
 # temporary files
 temp/
