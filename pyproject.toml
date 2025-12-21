@@ -1,7 +1,11 @@
 [project]
 name = "eu5-events"
 version = "0.1.0"
-description = "Add your description here"
+description = "EU5 Dynamic History Events Documentation Generator"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "openai>=2.14.0",
+    "python-dotenv>=1.0.0",
+    "tqdm>=4.67.1",
+]

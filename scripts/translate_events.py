@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""
+Translate EU5 event snippets to markdown documentation using OpenAI API.
+
+This script reads event snippets from temp/COUNTRY/event_id.txt files,
+translates them into readable markdown documentation using OpenAI's API,
+and saves the results to src/ directory for mdBook compilation.
+"""
+
+import argparse
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+from openai import OpenAI
+from tqdm import tqdm
+
+
+def load_prompt_template(prompt_file: Path) -> str:
+    """
+    Load prompt template from file.
+
+    Args:
+        prompt_file: Path to prompt template file
+
+    Returns:
+        str: Prompt template with {event_code} placeholder
+
+    Raises:
+        FileNotFoundError: If prompt file doesn't exist
+    """
+    if not prompt_file.exists():
+        raise FileNotFoundError(f"Prompt file not found: {prompt_file}")
+
+    with open(prompt_file, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def load_event_snippet(filepath: Path) -> str:
+    """Load event snippet from file."""
+    with open(filepath, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def translate_event_to_markdown(
+    event_source_file: str,
+    event_code: str,
+    client: OpenAI,
+    model_name: str,
+    prompt_template: str,
+) -> str:
+    """
+    Translate event code to markdown using OpenAI API.
+
+    Args:
+        event_code: The EU5 event code
+        client: OpenAI client instance
+        model_name: Model name to use for API call
+        prompt_template: Prompt template with {event_code} placeholder
+
+    Returns:
+        str: Markdown documentation in Chinese
+    """
+    prompt = prompt_template.format(
+        event_source_file=event_source_file, event_code=event_code
+    )
+
+    try:
+        response = client.chat.completions.create(
+            model=model_name,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You are a helpful assistant that translates game code into readable documentation.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.7,
+            max_tokens=2000,
+        )
+
+        markdown_content = response.choices[0].message.content
+        if markdown_content is None:
+            return f"# Translation Error\n\nAPI returned empty response for event:\n```\n{event_code}\n```"
+
+        return markdown_content
+
+    except Exception as e:
+        print(f"Error during API call: {e}")
+        return f"# Translation Error\n\nFailed to translate event:\n```\n{event_code}\n```\n\nError: {str(e)}"
+
+
+def generate_summary_md(events_by_country: dict, output_dir: Path):
+    """
+    Generate SUMMARY.md file for mdBook with all events organized by country.
+
+    Args:
+        events_by_country: Dict of {country_tag: [event_ids]}
+        output_dir: Output directory (src/)
+    """
+    summary_path = output_dir / "SUMMARY.md"
+
+    with open(summary_path, "w", encoding="utf-8") as f:
+        f.write("# Summary\n\n")
+        f.write("# 动态历史事件\n\n")
+
+        for country_tag in sorted(events_by_country.keys()):
+            event_ids = sorted(events_by_country[country_tag])
+
+            # Create country chapter
+            f.write(f"- [{country_tag}](./events/{country_tag}/index.md)\n")
+
+            # List all events under this country
+            for event_id in event_ids:
+                # Create a readable title from event_id
+                event_file = f"{event_id}.md"
+                f.write(f"  - [{event_id}](./events/{country_tag}/{event_file})\n")
+
+    print(f"Generated {summary_path}")
+
+
+def create_country_index(country_tag: str, event_ids: list, output_dir: Path):
+    """
+    Create an index.md file for each country with list of all events.
+
+    Args:
+        country_tag: Country tag (e.g., "ARA")
+        event_ids: List of event IDs for this country
+        output_dir: Base output directory
+    """
+    country_dir = output_dir / "events" / country_tag
+    index_path = country_dir / "index.md"
+
+    with open(index_path, "w", encoding="utf-8") as f:
+        f.write(f"# {country_tag} 事件\n\n")
+        f.write(f"本章节包含 {country_tag} 的所有动态历史事件。\n\n")
+
+        for event_id in sorted(event_ids):
+            f.write(f"- [{event_id}](./{event_id}.md)\n")
+
+    print(f"  Created index: {index_path}")
+
+
+parser = argparse.ArgumentParser(
+    description="Translate EU5 event snippets to markdown documentation"
+)
+parser.add_argument(
+    "--prompt-file",
+    type=Path,
+    required=True,
+    help="Path to prompt template file (must contain {event_code} placeholder)",
+)
+parser.add_argument(
+    "--force",
+    "-f",
+    action="store_true",
+    help="Force re-translation of events that already exist in output directory",
+)
+parser.add_argument(
+    "--pattern",
+    default="*",
+    help="Glob pattern for country directories to process (e.g., 'ARA' or 'FRA*')",
+)
+parser.add_argument(
+    "--temp-dir",
+    type=Path,
+    default=Path("temp"),
+    help="Input directory containing extracted events (default: temp)",
+)
+parser.add_argument(
+    "--output-dir",
+    type=Path,
+    default=Path("src"),
+    help="Output directory for markdown files (default: src)",
+)
+
+
+def main():
+    """Main translation pipeline."""
+
+    # Load environment variables from .env file
+    load_dotenv()
+
+    args = parser.parse_args()
+
+    # Load prompt template (validate user input first)
+    try:
+        prompt_template = load_prompt_template(args.prompt_file)
+        print(f"Using prompt from: {args.prompt_file}")
+    except FileNotFoundError as e:
+        print(f"Error: {e}")
+        return 1
+
+    # Load configuration from environment variables
+    api_key = os.getenv("OPENAI_API_KEY")
+    api_base = os.getenv("OPENAI_API_BASE")
+    model_name = os.getenv("OPENAI_MODEL_NAME")
+
+    if not api_key:
+        print("Error: OPENAI_API_KEY not found in environment variables or .env file")
+        print("Please set OPENAI_API_KEY in your .env file or environment")
+        return 1
+
+    if not api_base:
+        print("Error: OPENAI_API_BASE not found in environment variables or .env file")
+        print("Please set OPENAI_API_BASE in your .env file or environment")
+        return 1
+
+    if not model_name:
+        print(
+            "Error: OPENAI_MODEL_NAME not found in environment variables or .env file"
+        )
+        print("Please set OPENAI_MODEL_NAME in your .env file or environment")
+        return 1
+
+    # Directories
+    temp_dir = args.temp_dir
+    output_dir = args.output_dir
+
+    if not temp_dir.exists():
+        print(f"Error: Input directory {temp_dir} does not exist")
+        print("Please run extract_events.py first to generate event snippets")
+        return 1
+
+    # Ensure output directory exists
+    (output_dir / "events").mkdir(parents=True, exist_ok=True)
+
+    # Initialize OpenAI client
+    print(f"Using API base: {api_base}")
+    print(f"Using model: {model_name}")
+    client = OpenAI(api_key=api_key, base_url=api_base)
+
+    # Track events by country for SUMMARY.md generation
+    events_by_country = {}
+
+    # Process country directories matching pattern in temp/
+    country_dirs = sorted([d for d in temp_dir.glob(args.pattern) if d.is_dir()])
+
+    if not country_dirs:
+        print(f"No country directories found matching pattern: {args.pattern}")
+        return 1
+
+    print(f"Found {len(country_dirs)} country directories to process")
+    print(f"Force mode: {'ON' if args.force else 'OFF'}\n")
+
+    total_translated = 0
+    total_skipped = 0
+
+    for country_dir in tqdm(country_dirs, desc="Countries", unit="country"):
+        country_tag = country_dir.name
+        print(f"Processing {country_tag}...")
+
+        # Create output directory for this country
+        country_output_dir = output_dir / "events" / country_tag
+        country_output_dir.mkdir(parents=True, exist_ok=True)
+
+        # Get all event snippet files
+        event_files = sorted(country_dir.glob("*.txt"))
+        event_ids = []
+        translated = 0
+        skipped = 0
+
+        for event_file in tqdm(event_files, desc="Events", unit="event", leave=False):
+            event_id = event_file.stem  # filename without extension
+            event_ids.append(event_id)
+            output_file = country_output_dir / f"{event_id}.md"
+
+            # Check if file already exists (memory check)
+            if output_file.exists() and not args.force:
+                print(f"  ⏭️  Skipping {event_id} (already exists)")
+                skipped += 1
+                continue
+
+            print(f"  🔄 Translating {event_id}...")
+
+            # Load event code
+            event_code = load_event_snippet(event_file)
+
+            # Translate to markdown
+            markdown_content = translate_event_to_markdown(
+                str(event_file), event_code, client, model_name, prompt_template
+            )
+
+            # Save markdown file
+            with open(output_file, "w", encoding="utf-8") as f:
+                f.write(markdown_content)
+
+            print(f"    ✅ Saved: {output_file}")
+            translated += 1
+
+        # Create country index
+        create_country_index(country_tag, event_ids, output_dir)
+
+        # Track for summary
+        events_by_country[country_tag] = event_ids
+
+        total_translated += translated
+        total_skipped += skipped
+        print(
+            f"  Completed {country_tag}: {translated} translated, {skipped} skipped\n"
+        )
+
+    # Generate SUMMARY.md
+    generate_summary_md(events_by_country, output_dir)
+
+    print("\n" + "=" * 60)
+    print("Translation complete!")
+    print(f"  Total translated: {total_translated}")
+    print(f"  Total skipped: {total_skipped}")
+    print(f"  Output directory: {output_dir.absolute()}")
+    print("=" * 60)
+    print("\nNext steps:")
+    print("  1. Run 'mdbook build' to generate the book")
+    print("  2. Run 'mdbook serve' to preview locally")
+
+    return 0
+
+
+if __name__ == "__main__":
+    exit(main())
