@@ -1,4 +1,9 @@
 [book]
-title = "EU5 Events"
+title = "EU5 事件翻译"
 authors = []
 language = "zh"
+
+[output.html]
+fold = { enable = true }
+git-repository-url = "https://github.com/duskmoon314/eu5-events"
+edit-url-template = "https://github.com/duskmoon314/eu5-events/edit/main/{path}"
