@@ -16,6 +16,31 @@ from openai import OpenAI
 from tqdm import tqdm
 
 
+def sort_key_event_id(event_id: str) -> tuple:
+    """
+    Extract numeric part from event_id for proper sorting.
+
+    Event IDs have format: namespace.number (e.g., flavor_ara.1, flavor_ara.10)
+    This function returns a tuple (namespace, number) for natural sorting.
+
+    Args:
+        event_id: Event ID string
+
+    Returns:
+        tuple: (namespace, number) where number is an integer
+    """
+    parts = event_id.rsplit('.', 1)
+    if len(parts) == 2:
+        namespace, number = parts
+        try:
+            return (namespace, int(number))
+        except ValueError:
+            # Fallback to string sorting if number parsing fails
+            return (namespace, number)
+    # Fallback to string sorting if no dot found
+    return (event_id, 0)
+
+
 def load_prompt_template(prompt_file: Path) -> str:
     """
     Load prompt template from file.
@@ -105,7 +130,7 @@ def generate_summary_md(events_by_country: dict, output_dir: Path):
         f.write("# 动态历史事件\n\n")
 
         for country_tag in sorted(events_by_country.keys()):
-            event_ids = sorted(events_by_country[country_tag])
+            event_ids = sorted(events_by_country[country_tag], key=sort_key_event_id)
 
             # Create country chapter
             f.write(f"- [{country_tag}](./events/{country_tag}/index.md)\n")
@@ -135,7 +160,7 @@ def create_country_index(country_tag: str, event_ids: list, output_dir: Path):
         f.write(f"# {country_tag} 事件\n\n")
         f.write(f"本章节包含 {country_tag} 的所有动态历史事件。\n\n")
 
-        for event_id in sorted(event_ids):
+        for event_id in sorted(event_ids, key=sort_key_event_id):
             f.write(f"- [{event_id}](./{event_id}.md)\n")
 
     tqdm.write(f"  Created index: {index_path}")
@@ -264,7 +289,7 @@ def main():
         country_output_dir.mkdir(parents=True, exist_ok=True)
 
         # Get all event snippet files
-        event_files = sorted(country_dir.glob("*.txt"))
+        event_files = sorted(country_dir.glob("*.txt"), key=lambda p: sort_key_event_id(p.stem))
         event_ids = []
         translated = 0
         skipped = 0
