@@ -86,7 +86,7 @@ def translate_event_to_markdown(
         return markdown_content
 
     except Exception as e:
-        print(f"Error during API call: {e}")
+        tqdm.write(f"Error during API call: {e}")
         return f"# Translation Error\n\nFailed to translate event:\n```\n{event_code}\n```\n\nError: {str(e)}"
 
 
@@ -116,7 +116,7 @@ def generate_summary_md(events_by_country: dict, output_dir: Path):
                 event_file = f"{event_id}.md"
                 f.write(f"  - [{event_id}](./events/{country_tag}/{event_file})\n")
 
-    print(f"Generated {summary_path}")
+    tqdm.write(f"Generated {summary_path}")
 
 
 def create_country_index(country_tag: str, event_ids: list, output_dir: Path):
@@ -138,7 +138,7 @@ def create_country_index(country_tag: str, event_ids: list, output_dir: Path):
         for event_id in sorted(event_ids):
             f.write(f"- [{event_id}](./{event_id}.md)\n")
 
-    print(f"  Created index: {index_path}")
+    tqdm.write(f"  Created index: {index_path}")
 
 
 parser = argparse.ArgumentParser(
@@ -246,9 +246,18 @@ def main():
     total_translated = 0
     total_skipped = 0
 
-    for country_dir in tqdm(country_dirs, desc="Countries", unit="country"):
+    # Outer progress bar for countries
+    countries_pbar = tqdm(
+        country_dirs,
+        desc="Overall Progress",
+        unit="country",
+        position=0,
+        leave=True
+    )
+
+    for country_dir in countries_pbar:
         country_tag = country_dir.name
-        print(f"Processing {country_tag}...")
+        countries_pbar.set_description(f"Processing {country_tag}")
 
         # Create output directory for this country
         country_output_dir = output_dir / "events" / country_tag
@@ -260,18 +269,27 @@ def main():
         translated = 0
         skipped = 0
 
-        for event_file in tqdm(event_files, desc="Events", unit="event", leave=False):
+        # Inner progress bar for events
+        events_pbar = tqdm(
+            event_files,
+            desc=f"  {country_tag} events",
+            unit="event",
+            position=1,
+            leave=False
+        )
+
+        for event_file in events_pbar:
             event_id = event_file.stem  # filename without extension
             event_ids.append(event_id)
             output_file = country_output_dir / f"{event_id}.md"
 
             # Check if file already exists (memory check)
             if output_file.exists() and not args.force:
-                print(f"  ⏭️  Skipping {event_id} (already exists)")
+                events_pbar.set_postfix_str(f"⏭️  Skipped: {event_id}")
                 skipped += 1
                 continue
 
-            print(f"  🔄 Translating {event_id}...")
+            events_pbar.set_postfix_str(f"🔄 Translating: {event_id}")
 
             # Load event code
             event_code = load_event_snippet(event_file)
@@ -285,8 +303,10 @@ def main():
             with open(output_file, "w", encoding="utf-8") as f:
                 f.write(markdown_content)
 
-            print(f"    ✅ Saved: {output_file}")
             translated += 1
+            events_pbar.set_postfix_str(f"✅ Translated: {event_id}")
+
+        events_pbar.close()
 
         # Create country index
         create_country_index(country_tag, event_ids, output_dir)
@@ -294,14 +314,19 @@ def main():
         # Track for summary
         events_by_country[country_tag] = event_ids
 
+        # Update SUMMARY.md incrementally after each country
+        generate_summary_md(events_by_country, output_dir)
+
         total_translated += translated
         total_skipped += skipped
-        print(
-            f"  Completed {country_tag}: {translated} translated, {skipped} skipped\n"
+
+        # Update outer progress bar with cumulative stats
+        countries_pbar.set_postfix(
+            translated=total_translated,
+            skipped=total_skipped
         )
 
-    # Generate SUMMARY.md
-    generate_summary_md(events_by_country, output_dir)
+    countries_pbar.close()
 
     print("\n" + "=" * 60)
     print("Translation complete!")
