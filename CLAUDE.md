@@ -41,6 +41,9 @@ uv run python scripts/translate_events.py --prompt-file prompts/default_translat
 
 # Use custom prompt
 uv run python scripts/translate_events.py --prompt-file prompts/my_custom_prompt.txt
+
+# Use more workers for faster translation (default: 4)
+uv run python scripts/translate_events.py --prompt-file prompts/default_translation_prompt.txt --workers 8
 ```
 
 ### Build and Serve mdBook
@@ -113,5 +116,6 @@ The translation script uses environment variables from `.env` file:
 - Requires prompt template file via --prompt-file (default provided in prompts/)
 - Memory check: skips already-translated events (use --force to override)
 - Pattern matching for selective translation via --pattern
+- Concurrent translation with configurable workers (default: 4, use --workers to adjust)
 - Progress tracking with skip/translate counts
 - Errors immediately if prompt file not found

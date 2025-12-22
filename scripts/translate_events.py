@@ -9,6 +9,7 @@ and saves the results to src/ directory for mdBook compilation.
 
 import argparse
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -166,6 +167,49 @@ def create_country_index(country_tag: str, event_ids: list, output_dir: Path):
     tqdm.write(f"  Created index: {index_path}")
 
 
+def process_single_event(
+    event_file: Path,
+    output_file: Path,
+    client: OpenAI,
+    model_name: str,
+    prompt_template: str,
+    force: bool,
+) -> tuple[str, bool, str]:
+    """
+    Process a single event file: translate and save.
+
+    Args:
+        event_file: Path to event snippet file
+        output_file: Path to output markdown file
+        client: OpenAI client instance
+        model_name: Model name to use
+        prompt_template: Prompt template
+        force: Force re-translation even if file exists
+
+    Returns:
+        tuple: (event_id, was_translated, status_message)
+    """
+    event_id = event_file.stem
+
+    # Check if file already exists (memory check)
+    if output_file.exists() and not force:
+        return (event_id, False, f"⏭️  Skipped: {event_id}")
+
+    # Load event code
+    event_code = load_event_snippet(event_file)
+
+    # Translate to markdown
+    markdown_content = translate_event_to_markdown(
+        str(event_file), event_code, client, model_name, prompt_template
+    )
+
+    # Save markdown file
+    with open(output_file, "w", encoding="utf-8") as f:
+        f.write(markdown_content)
+
+    return (event_id, True, f"✅ Translated: {event_id}")
+
+
 parser = argparse.ArgumentParser(
     description="Translate EU5 event snippets to markdown documentation"
 )
@@ -197,6 +241,12 @@ parser.add_argument(
     type=Path,
     default=Path("src"),
     help="Output directory for markdown files (default: src)",
+)
+parser.add_argument(
+    "--workers",
+    type=int,
+    default=4,
+    help="Number of concurrent workers for translation (default: 4)",
 )
 
 
@@ -266,7 +316,8 @@ def main():
         return 1
 
     print(f"Found {len(country_dirs)} country directories to process")
-    print(f"Force mode: {'ON' if args.force else 'OFF'}\n")
+    print(f"Force mode: {'ON' if args.force else 'OFF'}")
+    print(f"Concurrent workers: {args.workers}\n")
 
     total_translated = 0
     total_skipped = 0
@@ -294,42 +345,50 @@ def main():
         translated = 0
         skipped = 0
 
+        # Prepare tasks for concurrent execution
+        tasks = []
+        for event_file in event_files:
+            event_id = event_file.stem
+            event_ids.append(event_id)
+            output_file = country_output_dir / f"{event_id}.md"
+            tasks.append((event_file, output_file))
+
         # Inner progress bar for events
         events_pbar = tqdm(
-            event_files,
+            total=len(tasks),
             desc=f"  {country_tag} events",
             unit="event",
             position=1,
             leave=False
         )
 
-        for event_file in events_pbar:
-            event_id = event_file.stem  # filename without extension
-            event_ids.append(event_id)
-            output_file = country_output_dir / f"{event_id}.md"
+        # Process events concurrently
+        with ThreadPoolExecutor(max_workers=args.workers) as executor:
+            # Submit all tasks
+            future_to_event = {
+                executor.submit(
+                    process_single_event,
+                    event_file,
+                    output_file,
+                    client,
+                    model_name,
+                    prompt_template,
+                    args.force
+                ): (event_file, output_file)
+                for event_file, output_file in tasks
+            }
 
-            # Check if file already exists (memory check)
-            if output_file.exists() and not args.force:
-                events_pbar.set_postfix_str(f"⏭️  Skipped: {event_id}")
-                skipped += 1
-                continue
+            # Process results as they complete
+            for future in as_completed(future_to_event):
+                event_id, was_translated, status_msg = future.result()
 
-            events_pbar.set_postfix_str(f"🔄 Translating: {event_id}")
+                if was_translated:
+                    translated += 1
+                else:
+                    skipped += 1
 
-            # Load event code
-            event_code = load_event_snippet(event_file)
-
-            # Translate to markdown
-            markdown_content = translate_event_to_markdown(
-                str(event_file), event_code, client, model_name, prompt_template
-            )
-
-            # Save markdown file
-            with open(output_file, "w", encoding="utf-8") as f:
-                f.write(markdown_content)
-
-            translated += 1
-            events_pbar.set_postfix_str(f"✅ Translated: {event_id}")
+                events_pbar.set_postfix_str(status_msg)
+                events_pbar.update(1)
 
         events_pbar.close()
 
